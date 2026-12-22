@@ -1,0 +1,13 @@
+{
+  "name": "fxlint",
+  "version": "1.0.0",
+  "description": "Find mistakes in FiveM fxmanifest.lua and server.cfg before the server does",
+  "type": "module",
+  "bin": { "fxlint": "bin/fxlint.js" },
+  "files": ["bin", "src"],
+  "scripts": { "test": "node --test" },
+  "engines": { "node": ">=18" },
+  "keywords": ["fivem", "lint", "fxmanifest", "cli"],
+  "author": "hatingnights",
+  "license": "MIT"
+}
