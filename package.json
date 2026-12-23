@@ -6,7 +6,7 @@
   "bin": { "fxlint": "bin/fxlint.js" },
   "files": ["bin", "src"],
   "scripts": { "test": "node --test" },
-  "engines": { "node": ">=18" },
+  "engines": { "node": ">=18.3.0" },
   "keywords": ["fivem", "lint", "fxmanifest", "cli"],
   "author": "hatingnights",
   "license": "MIT"

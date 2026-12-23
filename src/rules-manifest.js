@@ -1,6 +1,7 @@
 import { join } from 'node:path';
 
 const FX_VERSIONS = ['adamant', 'bodacious', 'cerulean'];
+const GAMES = ['gta5', 'rdr3', 'common']; // docs.fivem.net, resource manifest
 const SCRIPT_KEYS = ['client_scripts', 'server_scripts', 'shared_scripts'];
 const SERVER_ONLY = /(^|\/)(server\/[^/]*|server\.(lua|js)|sv_[^/]*\.(lua|js))$/i;
 
@@ -34,11 +35,18 @@ export function lintManifest(resource) {
     report('warning', 'legacy-manifest', '__resource.lua is obsolete, rename it to fxmanifest.lua');
   } else {
     const version = resource.values('fx_version')[0];
-    if (!version) report('error', 'fx-version', 'fx_version is missing');
-    else if (!FX_VERSIONS.includes(version.value)) {
+    if (!version) {
+      if (!resource.computed.has('fx_version')) report('error', 'fx-version', 'fx_version is missing');
+    } else if (!FX_VERSIONS.includes(version.value)) {
       report('error', 'fx-version', `unknown fx_version "${version.value}" (use cerulean)`, version.line);
     }
-    if (resource.values('games').length === 0) report('error', 'game', "game is missing (game 'gta5')");
+    const games = resource.values('games');
+    if (games.length === 0 && !resource.computed.has('games')) {
+      report('error', 'game', "game is missing (game 'gta5')");
+    }
+    for (const { value, line } of games) {
+      if (!GAMES.includes(value)) report('error', 'game', `unknown game "${value}" (use gta5, rdr3 or common)`, line);
+    }
   }
 
   const lua54 = resource.values('lua54')[0];
@@ -88,7 +96,7 @@ export function lintManifest(resource) {
     const target = normalize(page.value);
     const listed = resource.values('files').some((entry) => globToRegExp(normalize(entry.value)).test(target));
     if (!exact.has(target)) report('error', 'ui-page', `ui_page "${page.value}" does not exist`, page.line);
-    else if (!listed) report('error', 'ui-page', `ui_page "${page.value}" is not listed in files`, page.line);
+    else if (!listed && !resource.computed.has('files')) report('error', 'ui-page', `ui_page "${page.value}" is not listed in files`, page.line);
   }
 
   return issues;

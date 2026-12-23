@@ -129,7 +129,7 @@ export function lintCfg({ commands, missing }, { resources, categories }, entryF
 
   const license = convars.get('sv_licensekey');
   if (!license) report('error', 'license-key', 'sv_licenseKey is missing');
-  else if (/^$|changeme|your|x{6,}/i.test(license.value)) {
+  else if (/^$|change[-_ ]?me|replace[-_ ]?me|your|x{6,}/i.test(license.value)) {
     report('error', 'license-key', 'sv_licenseKey is still a placeholder', license);
   }
 

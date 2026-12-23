@@ -1,6 +1,6 @@
 // Reads the declarative part of an fxmanifest.lua without running Lua.
 
-const TOKEN = /--\[(=*)\[[\s\S]*?\]\1\]|--[^\n]*|\[(=*)\[([\s\S]*?)\]\2\]|'((?:\\[\s\S]|[^'\\\n])*)'|"((?:\\[\s\S]|[^"\\\n])*)"|([A-Za-z_]\w*)|([{}()[\]])|\s+|./g;
+const TOKEN = /--\[(=*)\[[\s\S]*?\]\1\]|--[^\n]*|\[(=*)\[([\s\S]*?)\]\2\]|'((?:\\[\s\S]|[^'\\\n])*)'|"((?:\\[\s\S]|[^"\\\n])*)"|([A-Za-z_]\w*)|(\.\.|[{}()[\],;])|\s+|./g;
 
 const ALIASES = {
   client_script: 'client_scripts',
@@ -26,28 +26,54 @@ function tokenize(source) {
   return tokens;
 }
 
-/** Returns a list of { key, value, line } for every string given to a directive. */
+const OPEN = new Set(['{', '(', '[']);
+const CLOSE = new Set(['}', ')', ']']);
+
+/** Index of the bracket closing the one at tokens[start], or tokens.length if it is never closed. */
+function closing(tokens, start) {
+  let depth = 0;
+  for (let i = start; i < tokens.length; i++) {
+    if (OPEN.has(tokens[i].type)) depth++;
+    else if (CLOSE.has(tokens[i].type) && --depth === 0) return i;
+  }
+  return tokens.length;
+}
+
+/** The parts of a table or argument list, split at its own commas and semicolons. */
+function split(tokens) {
+  const parts = [[]];
+  let depth = 0;
+  for (const token of tokens) {
+    if (OPEN.has(token.type)) depth++;
+    else if (CLOSE.has(token.type)) depth--;
+    if (depth === 0 && (token.type === ',' || token.type === ';')) parts.push([]);
+    else parts.at(-1).push(token);
+  }
+  return parts.filter((part) => part.length > 0);
+}
+
+/**
+ * Returns a list of { key, value, line } for every plain string given to a directive,
+ * and { key, computed: true, line } for every value that is only known when the server runs.
+ */
 export function parseManifest(source) {
   const tokens = tokenize(source.replace(/^\uFEFF/, ''));
   const entries = [];
-  let i = 0;
+  const computed = (key, { line }) => entries.push({ key, computed: true, line });
 
-  const readTable = (key) => {
-    let depth = 0;
-    for (; i < tokens.length; i++) {
-      const token = tokens[i];
-      if (token.type === '{') depth++;
-      else if (token.type === '}') {
-        if (--depth === 0) {
-          i++;
-          return;
-        }
-      } else if (token.type === 'string') {
-        entries.push({ key, value: token.value, line: token.line });
-      }
+  const add = (key, part) => {
+    const [first] = part;
+    const end = first.type === '{' || first.type === '(' ? closing(part, 0) : -1;
+    if (part.every((token) => token.type === 'string')) {
+      for (const { value, line } of part) entries.push({ key, value, line });
+    } else if (end >= part.length - 1) {
+      for (const inner of split(part.slice(1, end))) add(key, inner);
+    } else {
+      computed(key, first);
     }
   };
 
+  let i = 0;
   while (i < tokens.length) {
     const token = tokens[i++];
     if (token.type !== 'name') continue;
@@ -56,12 +82,16 @@ export function parseManifest(source) {
     while (i < tokens.length) {
       const next = tokens[i];
       if (next.type === 'string') {
-        entries.push({ key, value: next.value, line: next.line });
+        if (tokens[i + 1]?.type === '..') {
+          computed(key, next);
+          break;
+        }
+        add(key, [next]);
         i++;
-      } else if (next.type === '{') {
-        readTable(key);
-      } else if (next.type === '(' || next.type === ')') {
-        i++;
+      } else if (next.type === '{' || next.type === '(') {
+        const end = closing(tokens, i);
+        add(key, tokens.slice(i, end + 1));
+        i = end + 1;
       } else {
         break;
       }

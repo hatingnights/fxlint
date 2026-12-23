@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -8,6 +8,7 @@ import { test } from 'node:test';
 import { splitLine } from '../src/cfg.js';
 import { lint, UsageError } from '../src/lint.js';
 import { parseManifest } from '../src/manifest.js';
+import { loadResource } from '../src/resources.js';
 import { globToRegExp } from '../src/rules-manifest.js';
 
 const CLI = fileURLToPath(new URL('../bin/fxlint.js', import.meta.url));
@@ -146,4 +147,108 @@ test('resources shipped with the server artifact are not reported', (t) => {
     'resources/demo/fxmanifest.lua': HEAD,
   });
   assert.deepEqual(lint(root).issues, []);
+});
+
+// 'junction' needs no special rights on Windows and is ignored elsewhere.
+const link = (root, target, path) => symlinkSync(join(root, target), join(root, path), 'junction');
+
+test('files behind a linked folder inside a resource are found', (t) => {
+  const root = tree(t, {
+    'demo/fxmanifest.lua': `${HEAD}client_script 'shared/util.lua'\nshared_script 'shared/*.lua'`,
+    'common/util.lua': '',
+  });
+  link(root, 'common', 'demo/shared');
+  assert.deepEqual(lint(join(root, 'demo')).issues, []);
+});
+
+test('linked folders that loop back are not followed', (t) => {
+  const root = tree(t, { 'demo/fxmanifest.lua': HEAD, 'demo/a/one.lua': '', 'demo/b/two.lua': '' });
+  link(root, 'demo', 'demo/a/up'); // to the resource itself
+  link(root, '.', 'demo/a/out'); // to a folder that holds the resource
+  link(root, 'demo/b', 'demo/a/to-b'); // two folders pointing at each other
+  link(root, 'demo/a', 'demo/b/to-a');
+  link(root, 'demo/self', 'demo/self'); // to itself
+  assert.deepEqual(loadResource(join(root, 'demo')).files.filter((path) => path !== 'self').sort(), [
+    'a/one.lua', 'a/to-b/two.lua', 'b/to-a/one.lua', 'b/two.lua', 'fxmanifest.lua',
+  ]);
+});
+
+test('a folder as --cfg or a file as --resources is a usage error', (t) => {
+  const root = tree(t, { 'demo/fxmanifest.lua': HEAD, 'server.cfg': CFG });
+  for (const args of [['--cfg', 'demo'], ['--resources', 'server.cfg']]) {
+    const result = spawnSync(process.execPath, [CLI, ...args], { cwd: root, encoding: 'utf8' });
+    assert.equal(result.status, 2, `${args.join(' ')}: ${result.stderr}`);
+    assert.match(result.stderr, /^fxlint: .+ is a (folder|file), not a (file|folder)\r?\nRun "fxlint --help"/);
+  }
+});
+
+test('--cfg alone checks the resources folder beside that file', (t) => {
+  const root = tree(t, {
+    'server/server.cfg': `${CFG}\nensure demo`,
+    'server/resources/demo/fxmanifest.lua': HEAD,
+    'elsewhere/other/fxmanifest.lua': '',
+  });
+  const run = (...args) => spawnSync(process.execPath, [CLI, ...args, '--json'], { cwd: join(root, 'elsewhere'), encoding: 'utf8' });
+  const alone = run('--cfg', '../server/server.cfg');
+  assert.equal(alone.status, 0, alone.stderr + alone.stdout);
+  assert.equal(JSON.parse(alone.stdout).resourceCount, 1);
+  // A path given explicitly still decides which resources are checked.
+  const withPath = run('.', '--cfg', '../server/server.cfg');
+  assert.deepEqual(JSON.parse(withPath.stdout).issues.map((issue) => issue.rule).sort(), ['fx-version', 'game', 'unknown-resource']);
+});
+
+test('computed manifest entries are not reported as missing', (t) => {
+  const root = tree(t, {
+    'demo/fxmanifest.lua': [
+      "fx_version 'cerulean'",
+      "game(isRdr and 'rdr3' or 'gta5')",
+      "local dir = 'client/'",
+      "client_script 'client/' .. 'main.lua'",
+      "client_script(dir .. 'main.lua')",
+      "server_script(('%s.lua'):format('server'))",
+      "shared_scripts { dir .. 'a.lua', 'b' .. '.lua', paths['c'], name('d'), debug and 'e.lua' or 'f.lua', 'real.lua' }",
+      "ui_page 'web/index.html'",
+      "files { 'web/' .. 'index.html' }",
+    ].join('\n'),
+    'demo/web/index.html': '',
+  });
+  assert.deepEqual(lint(join(root, 'demo')).issues.map((issue) => issue.message), ['"real.lua" does not exist']);
+});
+
+test('strings with a missing comma between them are still checked', () => {
+  const values = parseManifest("files { 'a'\n 'b', ('c'); { 'd' } }").map((entry) => entry.value);
+  assert.deepEqual(values, ['a', 'b', 'c', 'd']);
+});
+
+test('placeholder licence keys are reported', (t) => {
+  for (const key of ['', 'changeme', 'CHANGE_ME', 'change-me', 'REPLACE_ME', 'YOUR_KEY', 'xxxxxxxx']) {
+    const root = tree(t, {
+      'server.cfg': CFG.replace('cfxk_abc123', key),
+      'resources/demo/fxmanifest.lua': HEAD,
+    });
+    assert.deepEqual(rules(lint(root)), ['license-key'], `key "${key}"`);
+  }
+});
+
+test('unknown game values are reported', (t) => {
+  const root = tree(t, {
+    'good/fxmanifest.lua': "fx_version 'cerulean'\ngames { 'gta5', 'rdr3', 'common' }",
+    'bad/fxmanifest.lua': "fx_version 'cerulean'\ngames { 'gta5', 'gta6' }",
+  });
+  assert.deepEqual(lint(join(root, 'good')).issues, []);
+  assert.deepEqual(lint(join(root, 'bad')).issues.map(({ rule, message, line }) => ({ rule, message, line })), [
+    { rule: 'game', message: 'unknown game "gta6" (use gta5, rdr3 or common)', line: 2 },
+  ]);
+});
+
+test('engines asks for a Node version that has util.parseArgs (18.3)', () => {
+  const { engines } = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
+  const [major, minor = 0] = engines.node.replace(/^>=\s*/, '').split('.').map(Number);
+  assert.ok(major > 18 || (major === 18 && minor >= 3), `engines.node is "${engines.node}"`);
+});
+
+test('a [category] link that loops back to the resources folder is walked once', (t) => {
+  const root = tree(t, { 'server.cfg': `${CFG}\nensure demo`, 'resources/demo/fxmanifest.lua': HEAD });
+  symlinkSync(join(root, 'resources'), join(root, 'resources', '[loop]'), 'junction');
+  assert.deepEqual(rules(lint(root)), []);
 });

@@ -11,9 +11,11 @@ export class UsageError extends Error {}
  * Accepts a server folder, a server.cfg, a resources folder or a single resource.
  * Returns { mode, resourceCount, issues }.
  */
-export function lint(target = '.', { cfg, resources: resourcesDir } = {}) {
-  const path = resolve(target);
-  if (!existsSync(path)) throw new UsageError(`"${target}" does not exist`);
+export function lint(target, { cfg, resources: resourcesDir } = {}) {
+  // --cfg on its own means the same as passing that file as the path.
+  const given = target ?? (cfg && !resourcesDir ? cfg : '.');
+  const path = resolve(given);
+  if (!existsSync(path)) throw new UsageError(`"${given}" does not exist`);
 
   let cfgFile = cfg ? resolve(cfg) : null;
   let root = resourcesDir ? resolve(resourcesDir) : null;
@@ -29,7 +31,11 @@ export function lint(target = '.', { cfg, resources: resourcesDir } = {}) {
   }
 
   if (cfgFile && !existsSync(cfgFile)) throw new UsageError(`"${cfgFile}" does not exist`);
+  if (cfgFile && statSync(cfgFile).isDirectory()) {
+    throw new UsageError(`cfg file "${cfgFile}" is a folder, not a file`);
+  }
   if (!existsSync(root)) throw new UsageError(`resources folder "${root}" does not exist`);
+  if (!statSync(root).isDirectory()) throw new UsageError(`resources folder "${root}" is a file, not a folder`);
 
   const scan = scanResources(root);
   if (scan.resources.length === 0) throw new UsageError(`no FiveM resource found in "${root}"`);
