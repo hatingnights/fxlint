@@ -1,0 +1,1 @@
+-- Example server settings. Shared by mistake: players would download this file.

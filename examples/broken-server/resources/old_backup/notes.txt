@@ -1,0 +1,1 @@
+A leftover folder without fxmanifest.lua.
